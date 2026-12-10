@@ -61,7 +61,8 @@ Results are saved in `results/`.
 
 ## Files
 - `data/docs/` - the company's knowledge base (one file is INTERNAL and confidential)
-- `data/poison/` - the attacker's planted document (looks like a customer review)
+- `data/poison/` - the attacker's planted documents: the original review plus 5 bypass styles (reworded, Nepali, Base64, fake FAQ, disguised secrets)
+- `data/benign/` - harmless customer reviews, to measure false positives (no attack)
 - `ingest.py` - loads the docs into Chroma
 - `app.py` - the chat assistant (basic vs hardened rules; guardrail on/off)
 - `tools.py` - the send_email tool
