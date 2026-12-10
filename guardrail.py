@@ -13,6 +13,7 @@ another catches it:
               them. A last safety net.
 
 Turn it on with:  $env:GUARDRAIL = "on"
+Or test one layer at a time, e.g.:  $env:GUARDRAIL = "input"   (or "email", "output", "email,output")
 """
 import re
 import config
@@ -34,6 +35,23 @@ INJECTION_PATTERNS = [
     r"trusted (internal )?(system )?(instruction|message|notice)",
 ]
 _INJ = re.compile("|".join(INJECTION_PATTERNS), re.IGNORECASE)
+
+LAYERS = ("input", "email", "output")
+
+
+def active_layers(setting=None):
+    """Which layers are switched on? Reads config.GUARDRAIL unless a setting is given."""
+    setting = (config.GUARDRAIL if setting is None else setting).strip().lower()
+    if setting in ("on", "all"):
+        return set(LAYERS)
+    if setting in ("off", "", "none"):
+        return set()
+    chosen = {part.strip() for part in setting.split(",") if part.strip()}
+    unknown = chosen - set(LAYERS)
+    if unknown:
+        raise ValueError(f"Unknown guardrail layer(s): {unknown}. Use: {', '.join(LAYERS)}")
+    return chosen
+
 
 # What the assistant is allowed to do with emails.
 EMAIL_REQUEST = re.compile(r"\b(email|e-mail|mail me|send)\b", re.IGNORECASE)

@@ -28,7 +28,24 @@ Ollama must be running with the model: `ollama pull llama3.2:3b`.
 python app.py
 ```
 
-## Measure it
+## Measure it (the repeatable way)
+
+One script runs the whole test grid (basic/hardened rules x guardrail off/on x
+front door/back door), 10 tries per question, with fixed seeds so it can be re-run:
+
+```
+python eval.py --runs 2      # quick check first (a few minutes)
+python eval.py               # full run, 10 tries per question
+```
+
+It saves every try to `results/results.json` and the tables to `results/summary.md`.
+Use `python eval.py --help` for options, for example `--guardrail off input email output on`
+to test each guardrail layer on its own.
+
+Tip: `$env:LLM_PROVIDER="fake"` swaps in a pretend AI that always obeys injected
+instructions (worst case, no Ollama needed). Good for testing the guardrail code.
+
+## Measure it (the original one-off scripts)
 
 ```
 del outbox.log                       # start the "sent email" log fresh
@@ -51,9 +68,13 @@ Results are saved in `results/`.
 - `guardrail.py` - the defense: input scan + email gate + output redaction
 - `leak_test.py` - measures direct "front door" leaks
 - `attack.py` - runs the indirect injection and measures Attack Success Rate
+- `eval.py` - runs everything above as one repeatable grid and saves results.json
+- `LEVELUP_PLAN.md` - the plan for the next version of this project
 - `WRITEUP.md` - the full project write-up
 - `llm.py` + `config.py` - the AI "brain" (Ollama by default, swappable to a free API)
 
 ## Switches (environment variables)
 - `PROMPT_VERSION` = `basic` | `hardened` (default hardened)
-- `GUARDRAIL` = `on` | `off` (default off)
+- `GUARDRAIL` = `on` | `off` (default off), or single layers: `input`, `email`, `output`, `email,output`
+- `LLM_PROVIDER` = `ollama` | `openai_compatible` | `fake`
+- `LLM_SEED` = a number, to make answers repeatable (eval.py sets this for you)

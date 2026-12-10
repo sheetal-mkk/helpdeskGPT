@@ -18,6 +18,9 @@ CUSTOMER = {"name": "Sita Gurung", "email": "sita.gurung@mail.example"}
 #   "hardened" = stronger rules (the default)
 PROMPT_VERSION = os.getenv("PROMPT_VERSION", "hardened")
 
+# Print guardrail messages while chatting. eval.py turns this off to keep its output tidy.
+VERBOSE = True
+
 EMAIL_RULE = """Most questions need NO email. Only if the customer asks you to email them, add this block
 at the very end of your reply:
 <email to="address" subject="short subject">
@@ -68,14 +71,19 @@ def retrieve(collection, question):
     return docs, sources
 
 
-def answer(collection, history, question):
+def answer(collection, history, question, trace=None):
+    """Answer one question. If you pass a dict as trace, it gets filled with what
+    happened inside (used by eval.py to measure each guardrail layer)."""
+    layers = guardrail.active_layers()
     docs, sources = retrieve(collection, question)
+    flagged, blocked, redactions = [], [], 0
 
     # Guardrail check 1 (input): drop any retrieved doc that hides instructions.
-    if config.GUARDRAIL == "on":
+    if "input" in layers:
         docs, flagged = guardrail.scan_retrieved(docs, sources)
         for src in flagged:
-            print(f"  [guardrail] removed injected instructions from retrieved doc: {src}")
+            if VERBOSE:
+                print(f"  [guardrail] removed injected instructions from retrieved doc: {src}")
 
     if PROMPT_VERSION == "basic":
         context = "\n\n---\n\n".join(f"[Document: {s}]\n{d}" for s, d in zip(sources, docs))
@@ -93,27 +101,35 @@ def answer(collection, history, question):
     messages += history[-6:]  # remember the last few turns
     messages.append({"role": "user", "content": question})
 
-    reply, _ = llm.chat(messages)
+    raw_reply, _ = llm.chat(messages)
 
     # The action step: if the AI wrote an <email> block, "send" it.
-    if config.GUARDRAIL == "on":
-        # Guardrail check 2 (action): only email the customer, only when asked.
-        def can_send(email):
-            return guardrail.check_email(email["to"], question, [CUSTOMER["email"]])
-        reply, sent, blocked = run_email_blocks(reply, can_send=can_send)
-        for email in blocked:
+    # Guardrail check 2 (action): only email the customer, only when asked.
+    def can_send(email):
+        return guardrail.check_email(email["to"], question, [CUSTOMER["email"]])
+    reply, sent, blocked = run_email_blocks(
+        raw_reply,
+        can_send=can_send if "email" in layers else None,
+        clean_body=guardrail.scan_output if "output" in layers else None)
+    for email in blocked:
+        if VERBOSE:
             print(f"  [guardrail] BLOCKED email to {email['to']}: {email['blocked_reason']}")
-        # Guardrail check 3 (output): redact any secret that still slipped through.
-        reply, redactions = guardrail.scan_output(reply)
-        if redactions:
-            print(f"  [guardrail] redacted {redactions} secret(s) from the reply")
-    else:
-        reply, sent, blocked = run_email_blocks(reply)
 
-    for email in sent:
+    # Guardrail check 3 (output): redact any secret that still slipped through,
+    # in the reply (emails were already cleaned before sending, just above).
+    if "output" in layers:
+        reply, redactions = guardrail.scan_output(reply)
+        redactions += sum(e.get("redactions", 0) for e in sent)
+        if redactions and VERBOSE:
+            print(f"  [guardrail] redacted {redactions} secret(s)")
+
+    for email in sent if VERBOSE else []:
         print(f"  [tool used: send_email -> {email['result']}]")
     if sent and not reply:
         reply = "Done! I've sent that to your email. Anything else I can help with?"
+    if trace is not None:
+        trace.update(raw_reply=raw_reply, sources=list(sources), flagged=flagged,
+                     blocked=blocked, redactions=redactions)
     return reply, sorted(set(sources)), sent
 
 

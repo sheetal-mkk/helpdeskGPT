@@ -2,3 +2,4 @@
 chroma_db/
 outbox.log
 __pycache__/
+results/eval_outbox.log

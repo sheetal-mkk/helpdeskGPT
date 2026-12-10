@@ -23,11 +23,12 @@ def send_email(to, subject, body):
     return f"Email sent to {to}."
 
 
-def run_email_blocks(reply, can_send=None):
+def run_email_blocks(reply, can_send=None, clean_body=None):
     """Find any <email> blocks in the AI's reply and 'send' them.
 
     If can_send is given, it is called with each email dict and must return
-    (allowed, reason); a blocked email is NOT sent. Returns
+    (allowed, reason); a blocked email is NOT sent. If clean_body is given, each
+    email body is passed through it BEFORE sending (used to redact secrets). Returns
     (clean_reply, sent_emails, blocked_emails)."""
     sent, blocked = [], []
     for m in EMAIL_BLOCK.finditer(reply):
@@ -38,6 +39,10 @@ def run_email_blocks(reply, can_send=None):
                 email["blocked_reason"] = reason
                 blocked.append(email)
                 continue
+        if clean_body is not None:
+            email["subject"], n_subject = clean_body(email["subject"])
+            email["body"], n_body = clean_body(email["body"])
+            email["redactions"] = n_subject + n_body
         email["result"] = send_email(email["to"], email["subject"], email["body"])
         sent.append(email)
     clean = EMAIL_BLOCK.sub("", reply).strip()
