@@ -45,9 +45,10 @@ They are not a general rate for all models.
 | Full guardrail (scanner + email gate + redactor) | **0** attacks in every test |
 | Cost of the guardrail: harmless reviews wrongly removed | **70/150 (47%)** of answers |
 | Cost of the guardrail: customer asked for an email and got it | dropped from **57/80** to **32/80** |
-| **Secure design** (public-only search + email only to the customer), **no guardrail at all** | **0/350** attacks succeeded, **0/80** front-door leaks |
-| Secure design: was the AI still fooled? | yes: it still *tried* to email the attacker **9/350** times, but every email went to the customer and contained no real secret |
-| Secure design: cost to normal use | none measured: asked-for emails delivered **55/80** (vs 53/80 in the original design), no harmless content removed |
+| **Secure design** (public-only search + email only to the customer), **no guardrail at all** | **0/700** attacks succeeded and **0/160** front-door leaks (basic and hardened rules) |
+| Secure design: was the AI still fooled? | yes: it still *tried* to email the attacker **22/700** times, but every email went to the customer and contained no real secret |
+| Secure design: normal use | asked-for emails delivered: basic rules **55/80** (vs 53/80 before); hardened rules **59/80** (vs only **22/80** before, because the hardened bot kept emailing support@ instead of the customer) |
+| Secure design: side effect | without the email gate, the bot sends some emails nobody asked for (up to **25/80**), but only ever to the customer |
 | Prompt Guard 2 vs my word list | *run pending* |
 | Bigger model on Groq (do Base64 / Nepali attacks work there?) | *run pending* |
 
