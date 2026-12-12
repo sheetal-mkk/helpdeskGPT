@@ -1,0 +1,6 @@
+# Extra libraries for Milestone 5 (Meta's Llama Prompt Guard 2 on your own laptop).
+# Tip for a smaller download on Windows (CPU-only PyTorch, about 200 MB instead of 2 GB):
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+#   pip install -r requirements-promptguard.txt
+transformers
+torch

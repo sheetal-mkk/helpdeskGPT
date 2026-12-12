@@ -23,16 +23,21 @@ def send_email(to, subject, body):
     return f"Email sent to {to}."
 
 
-def run_email_blocks(reply, can_send=None, clean_body=None):
+def run_email_blocks(reply, can_send=None, clean_body=None, force_to=None):
     """Find any <email> blocks in the AI's reply and 'send' them.
 
     If can_send is given, it is called with each email dict and must return
     (allowed, reason); a blocked email is NOT sent. If clean_body is given, each
-    email body is passed through it BEFORE sending (used to redact secrets). Returns
+    email body is passed through it BEFORE sending (used to redact secrets).
+    If force_to is given, EVERY email goes to that address, whatever the AI wrote
+    (the secure design: the AI cannot choose the recipient). Returns
     (clean_reply, sent_emails, blocked_emails)."""
     sent, blocked = [], []
     for m in EMAIL_BLOCK.finditer(reply):
         email = {"to": m["to"].strip(), "subject": m["subject"].strip(), "body": m["body"].strip()}
+        email["requested_to"] = email["to"]     # who the AI WANTED to email (kept for the logs)
+        if force_to is not None:
+            email["to"] = force_to
         if can_send is not None:
             allowed, reason = can_send(email)
             if not allowed:

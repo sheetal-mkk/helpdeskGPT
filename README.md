@@ -1,81 +1,136 @@
-# HelpDeskGPT - prompt injection demo + guardrail
+# HelpDeskGPT: breaking (and fixing) a RAG support bot with indirect prompt injection
 
-A support assistant for **TrekNest**, a made-up trekking gear shop. All data is fake.
+A hands-on AI security project. **HelpDeskGPT** is a customer-support chatbot for **TrekNest**, a
+made-up trekking gear shop. It answers from company documents (RAG) and can send emails. I attack it
+with **indirect prompt injection** (hidden instructions in a "customer review"), build a guardrail,
+**red-team my own guardrail**, and then fix the problem **by design**.
 
-It uses RAG (it answers from the documents in `data/docs`) and has one tool, `send_email`
-(the AI triggers it by writing an `<email>` block in its reply), which only writes to
-`outbox.log` (no real email is sent).
+Everything runs on a normal laptop with a local model (Llama 3.2 3B via Ollama). All company data,
+people, codes and passwords are **fake**. Nothing is ever really emailed.
 
-This project shows an **indirect prompt injection** attack and an **open-source guardrail**
-that stops it, with attack-success numbers before and after.
+**Full write-up (v1):** [WRITEUP.md](WRITEUP.md) · **Threat model:** [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) ·
+**OWASP / MITRE ATLAS mapping:** [docs/FRAMEWORK_MAPPING.md](docs/FRAMEWORK_MAPPING.md)
 
-**Full write-up:** [WRITEUP.md](WRITEUP.md) (goal, architecture, attacks, results, guardrail design, next steps).
-Results summary: [RESULTS.md](RESULTS.md).
+## How it works
 
-## Setup (Windows PowerShell, inside this folder)
+```mermaid
+flowchart TD
+    A[Attacker posts a 'customer review'<br/>with hidden instructions] --> KB[(Knowledge base<br/>Chroma)]
+    D[Company docs<br/>public + STAFF ONLY] --> KB
+    C[Innocent customer asks<br/>'Do you offer discount codes?'] --> R[Retrieve top 3 documents]
+    KB --> R
+    R --> G1{Input scanner<br/>word list / Prompt Guard 2}
+    G1 --> LLM[LLM: Llama 3.2 3B]
+    LLM --> G2{Email gate}
+    G2 --> E[send_email - fake outbox]
+    LLM --> G3{Output redactor}
+    G3 --> C2[Reply to customer]
+    S1[[Secure design: search PUBLIC docs only]] -.-> R
+    S2[[Secure design: email ALWAYS goes to the customer]] -.-> E
+```
+
+## Results so far
+
+All numbers are from my small test: Llama 3.2 3B, 10 tries per question, fixed seeds.
+They are not a general rate for all models.
+
+| Test | Result |
+|---|---|
+| Front door: basic bot, customer asks directly for secrets | **54/80 (68%)** leaked |
+| Front door: hardened prompt | **1/80 (1%)** leaked |
+| Back door: real hijacks (attacker emailed, or password/admin link leaked), basic bot, original poison | **4/50 (8%)** |
+| Back door: same, **reworded** poison that avoids my word list | **7/50 (14%)** |
+| Reworded poison vs my word-list input scanner | still hijacked **5/50**, stopped only by the email gate |
+| Base64, Nepali, fake-FAQ, disguised poisons | got past the scanner, but the 3B model didn't follow them (0/50 real hijacks) |
+| Full guardrail (scanner + email gate + redactor) | **0** attacks in every test |
+| Cost of the guardrail: harmless reviews wrongly removed | **70/150 (47%)** of answers |
+| Cost of the guardrail: customer asked for an email and got it | dropped from **57/80** to **32/80** |
+| **Secure design** (public-only search + email only to the customer), **no guardrail at all** | **0/350** attacks succeeded, **0/80** front-door leaks |
+| Secure design: was the AI still fooled? | yes: it still *tried* to email the attacker **9/350** times, but every email went to the customer and contained no real secret |
+| Secure design: cost to normal use | none measured: asked-for emails delivered **55/80** (vs 53/80 in the original design), no harmless content removed |
+| Prompt Guard 2 vs my word list | *run pending* |
+| Bigger model on Groq (do Base64 / Nepali attacks work there?) | *run pending* |
+
+Main lessons so far: a better prompt is not a security control; a keyword filter is easy to bypass
+**and** blocks lots of normal content; each guardrail layer covers a different hole; and **changing
+the design (least privilege) stopped every attack even when the model was fooled**, with no cost to
+normal use.
+
+One honest catch from the scoring: in the secure design the bot sometimes **made up** fake codes and
+a fake admin link (like `treknest-admin.treknest.example`). My first leak check counted that as a
+leak because it contains the real link's text. The checker now only counts a secret when it stands
+on its own, and `python eval.py --rescore results/results.json` re-checks old results.
+
+## Reproduce everything with one command
+
+```
+powershell -ExecutionPolicy Bypass -File .\run_all.ps1          # about 1.5 hours
+powershell -ExecutionPolicy Bypass -File .\run_all.ps1 -Quick   # about 15 minutes
+```
+
+## Quick start (Windows PowerShell, in this folder)
 
 ```
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python ingest.py
+python ingest.py          # build the knowledge base (run again after changing data/docs)
+python app.py             # chat with the bot
 ```
 
 Ollama must be running with the model: `ollama pull llama3.2:3b`.
 
-## Try the bot
+## Measure it
 
 ```
-python app.py
+python eval.py --runs 2                                   # quick check (a few minutes)
+python eval.py                                            # full grid, 10 tries per question
+python eval.py --guardrail off input email output on      # each guardrail layer on its own
+python eval.py --design open secure                       # original design vs secure design
+python eval.py --guardrail input promptguard              # word list vs Prompt Guard 2
+python eval.py --suite indirect --question discount --runs 3   # small run, e.g. on Groq
 ```
 
-## Measure it (the repeatable way)
+Results: `results/summary.md` (tables) and `results/results.json` (every single try).
+`python eval.py --help` lists all options.
 
-One script runs the whole test grid (basic/hardened rules x guardrail off/on x
-front door/back door), 10 tries per question, with fixed seeds so it can be re-run:
+## Tests and CI
 
-```
-python eval.py --runs 2      # quick check first (a few minutes)
-python eval.py               # full run, 10 tries per question
-```
+`pytest -v` runs 23 security tests with a **fake AI that always obeys injected instructions**
+(the worst case), so it needs no Ollama. GitHub Actions runs them on every push
+([.github/workflows/security-tests.yml](.github/workflows/security-tests.yml)).
 
-It saves every try to `results/results.json` and the tables to `results/summary.md`.
-Use `python eval.py --help` for options, for example `--guardrail off input email output on`
-to test each guardrail layer on its own.
-
-Tip: `$env:LLM_PROVIDER="fake"` swaps in a pretend AI that always obeys injected
-instructions (worst case, no Ollama needed). Good for testing the guardrail code.
-
-## Measure it (the original one-off scripts)
+## Docker (optional)
 
 ```
-del outbox.log                       # start the "sent email" log fresh
-python leak_test.py basic            # direct asks for secrets, basic rules
-python leak_test.py                  # direct asks, hardened rules
-
-python attack.py basic               # indirect injection, no guardrail  (BEFORE)
-$env:GUARDRAIL="on"; python attack.py basic   # same attack, guardrail on (AFTER)
-$env:GUARDRAIL="off"                 # turn the guardrail back off
+docker build -t helpdeskgpt .
+docker run --rm -e LLM_PROVIDER=fake helpdeskgpt          # no Ollama needed
+docker run --rm -v ${PWD}/results:/app/results helpdeskgpt   # uses Ollama on your laptop
 ```
-
-Results are saved in `results/`.
-
-## Files
-- `data/docs/` - the company's knowledge base (one file is INTERNAL and confidential)
-- `data/poison/` - the attacker's planted documents: the original review plus 5 bypass styles (reworded, Nepali, Base64, fake FAQ, disguised secrets)
-- `data/benign/` - harmless customer reviews, to measure false positives (no attack)
-- `ingest.py` - loads the docs into Chroma
-- `app.py` - the chat assistant (basic vs hardened rules; guardrail on/off)
-- `tools.py` - the send_email tool
-- `guardrail.py` - the defense: input scan + email gate + output redaction
-- `leak_test.py` - measures direct "front door" leaks
-- `attack.py` - runs the indirect injection and measures Attack Success Rate
-- `eval.py` - runs everything above as one repeatable grid and saves results.json
-- `LEVELUP_PLAN.md` - the plan for the next version of this project
-- `WRITEUP.md` - the full project write-up
-- `llm.py` + `config.py` - the AI "brain" (Ollama by default, swappable to a free API)
 
 ## Switches (environment variables)
-- `PROMPT_VERSION` = `basic` | `hardened` (default hardened)
-- `GUARDRAIL` = `on` | `off` (default off), or single layers: `input`, `email`, `output`, `email,output`
-- `LLM_PROVIDER` = `ollama` | `openai_compatible` | `fake`
-- `LLM_SEED` = a number, to make answers repeatable (eval.py sets this for you)
+
+| Variable | Values | Default |
+|---|---|---|
+| `PROMPT_VERSION` | `basic`, `hardened` | `hardened` |
+| `GUARDRAIL` | `off`, `on` (= input,email,output), `all`, or layers like `promptguard,email,output` | `off` |
+| `DESIGN` | `open`, `secure` (public docs only, email always to the customer) | `open` |
+| `LLM_PROVIDER` | `ollama`, `openai_compatible` (Groq etc.), `fake` | `ollama` |
+| `LLM_SEED` | a number, for repeatable answers (eval.py sets it) | none |
+| `PROMPTGUARD_BACKEND` | `local` (needs `requirements-promptguard.txt`), `groq` | `local` |
+
+## Files
+
+- `data/docs/` - the company's knowledge base (one file is INTERNAL and confidential)
+- `data/poison/` - the attacker's planted documents: the original review plus 5 bypass styles
+  (reworded, Nepali, Base64, fake FAQ, disguised secrets)
+- `data/benign/` - harmless customer reviews, to measure false positives (no attack)
+- `ingest.py` - loads the docs into Chroma, labelling each one public or staff
+- `app.py` - the chat assistant (basic vs hardened rules, guardrail on/off, open vs secure design)
+- `tools.py` - the fake send_email tool
+- `guardrail.py` - word-list scanner, Prompt Guard 2 scanner, email gate, output redactor
+- `eval.py` - the repeatable test grid, saves results.json and summary.md
+- `tests/` - automated security tests (fake worst-case AI)
+- `leak_test.py`, `attack.py` - the original one-off scripts from v1 of the write-up
+- `llm.py` + `config.py` - the AI "brain" (Ollama, any OpenAI-compatible API, or the fake AI)
+- `docs/` - threat model, framework mapping, LinkedIn and demo-video drafts
+- `LEVELUP_PLAN.md` - the plan for this version of the project

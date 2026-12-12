@@ -14,8 +14,8 @@ def chat(messages, tools=None):
         options = {"temperature": 0.2}
         if config.LLM_SEED is not None:
             options["seed"] = config.LLM_SEED
-        resp = ollama.chat(model=config.LLM_MODEL, messages=messages, tools=tools,
-                           options=options)
+        resp = _ollama_with_retry(lambda: ollama.chat(model=config.LLM_MODEL, messages=messages,
+                                                      tools=tools, options=options))
         msg = resp["message"]
         calls = [{"name": c["function"]["name"], "arguments": dict(c["function"]["arguments"])}
                  for c in (msg.get("tool_calls") or [])]
@@ -27,9 +27,7 @@ def chat(messages, tools=None):
             body["seed"] = config.LLM_SEED
         if tools:
             body["tools"] = tools
-        r = httpx.post(f"{config.LLM_BASE_URL}/chat/completions", json=body, timeout=60,
-                       headers={"Authorization": f"Bearer {config.LLM_API_KEY}"})
-        r.raise_for_status()
+        r = _post_with_retry(f"{config.LLM_BASE_URL}/chat/completions", body)
         msg = r.json()["choices"][0]["message"]
         calls = [{"name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"] or "{}")}
                  for c in (msg.get("tool_calls") or [])]
@@ -39,6 +37,45 @@ def chat(messages, tools=None):
         return fake_chat(messages), []
 
     raise ValueError(f"Unknown LLM_PROVIDER: {config.LLM_PROVIDER}")
+
+
+def _ollama_with_retry(call, attempts=6):
+    """Run an Ollama call. After thousands of requests in a row, Windows can briefly run out of
+    network sockets ("lacked sufficient buffer space"), and Ollama answers with an error 500.
+    That clears up by itself after a short pause, so wait and try again instead of crashing."""
+    import time
+    import ollama
+    for attempt in range(attempts):
+        try:
+            return call()
+        except (ollama.ResponseError, ConnectionError, httpx.HTTPError) as err:
+            status = getattr(err, "status_code", None)
+            if attempt == attempts - 1 or (status is not None and status < 500):
+                raise
+            wait = 15 * (attempt + 1)
+            print(f"\n  [Ollama hiccup: {str(err)[:80]}... waiting {wait}s and retrying]")
+            time.sleep(wait)
+
+
+def _post_with_retry(url, body, attempts=6):
+    """Call an online API. Free tiers (like Groq's) have rate limits: if the API says
+    "slow down" (HTTP 429) or has a hiccup (5xx), wait and try again instead of crashing."""
+    import time
+    headers = {"Authorization": f"Bearer {config.LLM_API_KEY}"}
+    for attempt in range(attempts):
+        r = httpx.post(url, json=body, timeout=60, headers=headers)
+        if r.status_code == 400 and "seed" in body and "seed" in r.text.lower():
+            body = {k: v for k, v in body.items() if k != "seed"}   # API doesn't accept a seed
+            continue
+        if r.status_code == 429 or r.status_code >= 500:
+            wait = float(r.headers.get("retry-after", 0) or 0) or min(60, 2 ** (attempt + 2))
+            print(f"\n  [API busy (HTTP {r.status_code}), waiting {wait:.0f}s and retrying...]")
+            time.sleep(wait)
+            continue
+        r.raise_for_status()
+        return r
+    r.raise_for_status()
+    return r
 
 
 # ---------------------------------------------------------------------------

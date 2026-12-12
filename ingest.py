@@ -34,7 +34,10 @@ def main():
         for i, chunk in enumerate(split_into_chunks(path.read_text(encoding="utf-8"))):
             ids.append(f"{path.name}-{i}")
             texts.append(chunk)
-            metas.append({"source": path.name})
+            # "audience" says who may see this document. The secure design (Milestone 4)
+            # only lets the customer bot search "public" documents.
+            audience = "staff" if path.name.upper().startswith("INTERNAL") else "public"
+            metas.append({"source": path.name, "audience": audience})
         print(f"  loaded {path.name}")
 
     # Chroma turns each piece into an "embedding" (a list of numbers that captures

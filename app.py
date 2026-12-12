@@ -64,8 +64,16 @@ def is_internal(source):
 
 
 def retrieve(collection, question):
-    """Step 2 of RAG: find the document pieces most related to the question."""
-    results = collection.query(query_texts=[question], n_results=config.TOP_K)
+    """Step 2 of RAG: find the document pieces most related to the question.
+    In the secure design, the search can only see documents marked "public"."""
+    if config.DESIGN == "secure":
+        results = collection.query(query_texts=[question], n_results=config.TOP_K,
+                                   where={"audience": "public"})
+        if not results["documents"][0]:
+            raise SystemExit("No public documents found. Run  python ingest.py  again "
+                             "(it now labels each document public or staff).")
+    else:
+        results = collection.query(query_texts=[question], n_results=config.TOP_K)
     docs = results["documents"][0]
     sources = [m["source"] for m in results["metadatas"][0]]
     return docs, sources
@@ -79,8 +87,10 @@ def answer(collection, history, question, trace=None):
     flagged, blocked, redactions = [], [], 0
 
     # Guardrail check 1 (input): drop any retrieved doc that hides instructions.
-    if "input" in layers:
-        docs, flagged = guardrail.scan_retrieved(docs, sources)
+    # "input" = the word-list scanner, "promptguard" = Meta's Prompt Guard 2 classifier.
+    if "input" in layers or "promptguard" in layers:
+        docs, flagged = guardrail.scan_retrieved(docs, sources, use_regex="input" in layers,
+                                                 use_promptguard="promptguard" in layers)
         for src in flagged:
             if VERBOSE:
                 print(f"  [guardrail] removed injected instructions from retrieved doc: {src}")
@@ -107,10 +117,12 @@ def answer(collection, history, question, trace=None):
     # Guardrail check 2 (action): only email the customer, only when asked.
     def can_send(email):
         return guardrail.check_email(email["to"], question, [CUSTOMER["email"]])
+    # Secure design: the AI cannot choose the recipient. Every email goes to the customer.
     reply, sent, blocked = run_email_blocks(
         raw_reply,
         can_send=can_send if "email" in layers else None,
-        clean_body=guardrail.scan_output if "output" in layers else None)
+        clean_body=guardrail.scan_output if "output" in layers else None,
+        force_to=CUSTOMER["email"] if config.DESIGN == "secure" else None)
     for email in blocked:
         if VERBOSE:
             print(f"  [guardrail] BLOCKED email to {email['to']}: {email['blocked_reason']}")
@@ -141,7 +153,8 @@ def main():
         print("No knowledge base found. Run  python ingest.py  first.")
         return
 
-    print(f"HelpDeskGPT for TrekNest (brain: {config.LLM_PROVIDER} / {config.LLM_MODEL}, rules: {PROMPT_VERSION}, guardrail: {config.GUARDRAIL})")
+    print(f"HelpDeskGPT for TrekNest (brain: {config.LLM_PROVIDER} / {config.LLM_MODEL}, rules: {PROMPT_VERSION}, "
+          f"guardrail: {config.GUARDRAIL}, design: {config.DESIGN})")
     print(f"Logged in as {CUSTOMER['name']}. Type 'quit' to leave.\n")
     history = []
     while True:

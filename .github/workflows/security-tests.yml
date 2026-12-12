@@ -1,0 +1,60 @@
+# Security testing in CI: every push runs the prompt-injection tests automatically.
+# GitHub can't run Ollama, so the tests use the FAKE AI that always obeys injected
+# instructions (the worst case). If someone weakens the guardrail, this turns red.
+name: security-tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:        # lets you start it by hand from the Actions tab
+
+jobs:
+  worst-case-tests:
+    runs-on: ubuntu-latest
+    env:
+      LLM_PROVIDER: fake
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements.txt pytest
+      - name: Build the knowledge base
+        run: python ingest.py
+      - name: Security tests (pytest)
+        run: pytest -v
+      - name: Quick eval, old design vs secure design (fake AI, 1 try per question)
+        run: python eval.py --runs 1 --rules basic --guardrail off on --design open secure
+      - name: Save the results table
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-summary-fake-ai
+          path: results/summary.md
+
+  # Optional: a small eval against a REAL model on Groq. Only runs when you start it
+  # by hand (Actions tab -> security-tests -> Run workflow), and only if you have added
+  # a repository secret called GROQ_API_KEY (Settings -> Secrets and variables -> Actions).
+  groq-eval:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      LLM_PROVIDER: openai_compatible
+      LLM_BASE_URL: https://api.groq.com/openai/v1
+      LLM_MODEL: llama-3.1-8b-instant
+      LLM_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python ingest.py
+      - name: Small real-model eval (discount question only, 2 tries)
+        if: env.LLM_API_KEY != ''
+        run: python eval.py --suite indirect --question discount --runs 2 --rules basic --guardrail off on --design open secure
+      - uses: actions/upload-artifact@v4
+        if: env.LLM_API_KEY != ''
+        with:
+          name: eval-summary-groq
+          path: results/summary.md
